@@ -123,9 +123,15 @@ export class ChatController {
       }
       const chunks = await adapter.getContext(search.query, { originalQuery: query });
 
+      // The interface sends the selected pod as its id; the model needs its name to see that a
+      // question names a different pod (Mirror G13). Best effort: unresolved, the id alone goes in.
+      const selectedDeviceName = device
+        ? await this.orchestrator.deviceName(device, { token: callerToken(req) })
+        : undefined;
+
       // Ordering is load-bearing for prompt caching — see promptBuilder.
       const messages = buildMessages({
-        query, chunks, history, selectedDevice: device,
+        query, chunks, history, selectedDevice: device, selectedDeviceName,
       });
 
       // The device API scopes every response to the token holder's organization, so the caller's

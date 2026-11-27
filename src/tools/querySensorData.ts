@@ -145,6 +145,12 @@ export interface SensorToolResult {
 /** Everything the tool returns on failure. Fed back to the model, never thrown (§3). */
 const failure = (message: string): SensorToolResult => ({ error: message });
 
+/**
+ * How a `device` argument that names no visible pod begins its error. `ChatOrchestrator` keys its
+ * substitution guard on it, so the wording is a contract, not just text.
+ */
+export const NO_DEVICE_MATCH = "No device matches";
+
 /** The reader's version of the withheld-predecessor note (see `USER_NOTES_FIELD`). */
 const WITHHELD_USER_NOTE = "Earlier readings from this site are not available to this account, "
   + "so the history shown may start later than the site's first reading.";
@@ -419,7 +425,7 @@ export class QuerySensorData {
       return { device: matched[0] };
     }
     if (matched.length === 0) {
-      return { error: failure(`No device matches "${requested}". Available devices: ${choices}.`) };
+      return { error: failure(`${NO_DEVICE_MATCH} "${requested}". Available devices: ${choices}.`) };
     }
     return {
       error: failure(
@@ -671,6 +677,16 @@ export class QuerySensorData {
    */
   async listDevicesForTool(token?: string): Promise<DeviceSummary[]> {
     return this.devices(token);
+  }
+
+  /**
+   * The registry name of the pod a request selected, which the interface sends as its label
+   * (`dev:<id>`). Undefined when no visible pod has that label or name, or the pod has no name.
+   * Shares the per-token cache, so the tool that later reads the pod costs no second `/devices`.
+   */
+  async deviceNameForTool(device: string, token?: string): Promise<string | undefined> {
+    const devices = await this.devices(token);
+    return devices.find((row) => row.label === device || row.name === device)?.name;
   }
 
   /**

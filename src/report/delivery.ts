@@ -141,6 +141,17 @@ const BACK_REFERENCE = /\b(?:already|still|current(?:ly)?|existing|earlier|previ
  */
 const OFFER = /\b(?:if you(?:'d| would)? (?:like|prefer|want)|would you like|do you want|want me to|shall I|should I|I can|I could|happy to)\b|\?\s*$/i;
 
+/**
+ * "Only four groups of notes can be left out of a report", "If you tell me which group, I'll
+ * regenerate it with that left out" and "let me know and I'll regenerate it" say what could happen,
+ * not what did: a delivery is stated as done ("I've regenerated it", "this copy leaves out").
+ * Matching offers phrase by phrase kept missing new wordings, each forcing an unrequested copy,
+ * one with every note restored (Mirror X5, 2026-11-21 and 2026-11-26), so any sentence with a
+ * modal verb is read as possible, not done. A claim this lets through still gets the server's
+ * "No new PDF was made in this reply." line.
+ */
+const MODAL = /\b(?:can|could|may|might|would|will|shall|should)\b|\b(?:I|we|you|it)(?:'ll|’ll)\b|\blet me know\b/i;
+
 export interface ClaimContext {
   /** An earlier reply in this chat carried a delivery line, so a copy it made exists. */
   earlierReport?: boolean;
@@ -157,7 +168,7 @@ export const reportClaim = (answer: string, context: ClaimContext = {}): string 
   answer.split(/(?<=[.!?])\s+|\n+/).find((sentence) => (
     (BUTTON.test(sentence) || (
       LEFT_OUT.test(sentence) && REPORT_NOUN.test(sentence) && !NEGATION.test(sentence)
-      && !READINGS.test(sentence) && !OFFER.test(sentence)
+      && !READINGS.test(sentence) && !OFFER.test(sentence) && !MODAL.test(sentence)
     ))
     && !(context.earlierReport && BACK_REFERENCE.test(sentence))
   ))

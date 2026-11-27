@@ -132,9 +132,21 @@ describe("claimsReport", () => {
     "What I can do instead: if you'd like a copy without the explanatory notes (turbidity notes, sensor fault notes, threshold notes, or the Data Quality section), I can regenerate it with any of those left out.",
     "Would you like a copy with the turbidity notes left out?",
     "If you want, I could make a version that leaves out the threshold notes.",
+    // Mirror X5, 2026-11-21: the copy waits on the user, so it is offered, not made.
+    "If you tell me which of the four groups covers what you want gone, I'll regenerate the report with it left out.",
+    "If you're seeing it in the PDF, let me know and I'll regenerate the report for **2026-11-14 to 2026-11-21** with the threshold notes omitted again.",
+    "Let me know which notes should be left out of the PDF.",
+    // Mirror X5, 2026-11-26: what can be left out is not a copy that has been.
+    "Only four groups of notes can be left out of a report:",
+    "The new copy will leave out the threshold notes.",
   ])("does not read an offer as a claim: %s", (text) => {
     expect(claimsReport(text)).toBe(false);
     expect(claimsReport(text, { earlierReport: true })).toBe(false);
+  });
+
+  it("finds the delivery among sentences about what could come next", () => {
+    const done = "I've regenerated the PDF with the threshold notes left out.";
+    expect(reportClaim(`${done} I can also make a 30-day copy if you'd like.`)).toBe(done);
   });
 
   it("still reads a new delivery as a claim after an earlier report", () => {

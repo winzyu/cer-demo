@@ -75,6 +75,12 @@ export const USER_NOTES_FIELD = "user_notes";
 export interface ToolHandler {
   definition: ToolDefinition;
   run: (args: Record<string, unknown>, context?: ToolContext) => Promise<unknown>;
+  /**
+   * The registry name for a pod id or name, from a tool that reads the caller's device list.
+   * Lets the selected pod reach the prompt by name, and the substitution guard tell which pod a
+   * call is about.
+   */
+  deviceName?: (device: string, context?: ToolContext) => Promise<string | undefined>;
 }
 
 /** One invocation, retained as answer-local evidence separately from document citations. */

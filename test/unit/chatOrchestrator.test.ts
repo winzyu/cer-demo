@@ -623,3 +623,84 @@ describe("ChatOrchestrator report claims", () => {
     expect(result.reportRetried).toBe(true);
   });
 });
+
+describe("ChatOrchestrator pod substitution guard", () => {
+  // Mirror G13, 2026-11-21: told the named pod matched nothing, the model ran the report on the
+  // user's own pod instead. A later call for a pod the question does not name is refused.
+  const asked: ChatMessage[] = [
+    { role: "system", content: "system prompt" },
+    { role: "user", content: "Give me a report for Demo Public Dock Buoy for the last 7 days." },
+  ];
+  const noMatch = { error: "No device matches \"Demo Public Dock Buoy\". Available devices: Harbor Pier Buoy." };
+  const named = (deviceName: ToolHandler["deviceName"]) => (run: ToolHandler["run"]): ToolHandler => (
+    { ...sensorTool(run), deviceName }
+  );
+  const twoCalls = (second: unknown) => [
+    answer({ toolCalls: [toolCall("c1", "query_sensor_data", { device: "Demo Public Dock Buoy" })] }),
+    answer({ toolCalls: [toolCall("c2", "query_sensor_data", second)] }),
+    answer({ content: "That pod is not on your account. Which of your pods do you mean?" }),
+  ];
+
+  it("refuses the user's own pod after the named one matched nothing", async () => {
+    const run = jest.fn().mockResolvedValueOnce(noMatch).mockResolvedValue({ value: 7.1 });
+    const { llm } = scriptedLlm(twoCalls({ device: "Harbor Pier Buoy" }));
+
+    const result = await new ChatOrchestrator(llm, [sensorTool(run)]).run(asked);
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.invocations[1].result).toEqual({
+      error: expect.stringContaining("not one of the pods on their account"),
+    });
+  });
+
+  it("refuses the selected pod filled in for a call with no device", async () => {
+    const run = jest.fn().mockResolvedValueOnce(noMatch).mockResolvedValue({ value: 7.1 });
+    const { llm } = scriptedLlm(twoCalls({}));
+
+    const result = await new ChatOrchestrator(llm, [sensorTool(run)])
+      .run(asked, { device: "dev:100000000000001" });
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.invocations[1].arguments.device).toBe("dev:100000000000001");
+    expect(result.invocations[1].result).toHaveProperty("error");
+  });
+
+  it("still reads a second pod the question names, by name or by id", async () => {
+    const question: ChatMessage[] = [
+      { role: "system", content: "system prompt" },
+      { role: "user", content: "Compare Demo Public Dock Buoy with Harbor Pier Buoy." },
+    ];
+    const deviceName = jest.fn().mockResolvedValue("Harbor Pier Buoy");
+    for (const second of ["Harbor Pier Buoy", "dev:100000000000001"]) {
+      const run = jest.fn().mockResolvedValueOnce(noMatch).mockResolvedValue({ value: 7.1 });
+      const { llm } = scriptedLlm(twoCalls({ device: second }));
+      // eslint-disable-next-line no-await-in-loop
+      await new ChatOrchestrator(llm, [named(deviceName)(run)]).run(question);
+      expect(run).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("lets the model retry the same name, and guards nothing before a miss", async () => {
+    const run = jest.fn().mockResolvedValue({ value: 7.1 });
+    const { llm } = scriptedLlm([
+      answer({ toolCalls: [toolCall("c1", "query_sensor_data", { device: "Harbor Pier Buoy" })] }),
+      answer({ content: "done" }),
+    ]);
+    await new ChatOrchestrator(llm, [sensorTool(run)]).run(asked);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ChatOrchestrator deviceName", () => {
+  it("resolves through the tool that offers it, and swallows a failed lookup", async () => {
+    const { llm } = scriptedLlm([answer({ content: "x" })]);
+    const ok = { ...sensorTool(jest.fn()), deviceName: jest.fn().mockResolvedValue("Harbor Pier Buoy") };
+    const broken = { ...sensorTool(jest.fn()), deviceName: jest.fn().mockRejectedValue(new Error("401")) };
+
+    await expect(new ChatOrchestrator(llm, [ok]).deviceName("dev:1", { token: "t" }))
+      .resolves.toBe("Harbor Pier Buoy");
+    expect(ok.deviceName).toHaveBeenCalledWith("dev:1", { token: "t" });
+    await expect(new ChatOrchestrator(llm, [broken]).deviceName("dev:1")).resolves.toBeUndefined();
+    await expect(new ChatOrchestrator(llm, []).deviceName("dev:1")).resolves.toBeUndefined();
+  });
+});

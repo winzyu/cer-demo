@@ -2,6 +2,7 @@ import { config } from "../config";
 import {
   madeReports, NOT_REGENERATED_ANSWER, REPORT_TOOL_NAME, reportClaim,
 } from "../report/delivery";
+import { NO_DEVICE_MATCH } from "../tools/querySensorData";
 import type { ChatMessage } from "../types/chat.types";
 import type {
   ToolCall, ToolContext, ToolDefinition, ToolHandler, ToolInvocation,
@@ -129,6 +130,35 @@ const callKey = (name: string, args: Record<string, unknown>): string => {
   return `${name}(${JSON.stringify(ordered)})`;
 };
 
+/**
+ * One answer's record of a pod the user named that no device tool could find.
+ *
+ * Told "No device matches Demo Public Dock Buoy. Available devices: Harbor Pier Buoy.", the model
+ * ran the report on Harbor Pier Buoy instead and the user got a report on a pod they had not
+ * asked about (Mirror G13, 2026-11-21, after a prompt rule against it). Once a name has failed to
+ * match, a device call for any other pod the question does not name is refused, so the answer can
+ * only say the pod is not on the account and ask.
+ */
+interface PodGuard {
+  /** The user's question, to tell a pod they named from one the model substituted. */
+  question: string;
+  /** The first `device` argument that matched no visible pod in this answer. */
+  unmatched?: string;
+}
+
+/** The text of the last user message: the question this answer is for. */
+const lastQuestion = (messages: ChatMessage[]): string => {
+  const last = [...messages].reverse().find((message) => message.role === "user");
+  return typeof last?.content === "string" ? last.content : "";
+};
+
+/** True for a device tool's "no visible pod has that name" result. */
+const isNoDeviceMatch = (result: unknown): boolean => (
+  result !== null && typeof result === "object" && "error" in result
+  && typeof (result as { error: unknown }).error === "string"
+  && (result as { error: string }).error.startsWith(NO_DEVICE_MATCH)
+);
+
 export class ChatOrchestrator {
   private readonly llm: LlmService;
 
@@ -159,12 +189,27 @@ export class ChatOrchestrator {
     return this.handlers.has(REPORT_TOOL_NAME);
   }
 
+  /**
+   * The registry name for a pod id or name, or undefined when no tool can say or the lookup
+   * fails: the name only improves the prompt, so a failed lookup must not fail the request.
+   */
+  async deviceName(device: string, context?: ToolContext): Promise<string | undefined> {
+    const named = [...this.handlers.values()].find((handler) => handler.deviceName);
+    try {
+      return await named?.deviceName?.(device, context);
+    } catch (error) {
+      log.warn(`Could not resolve the selected pod's name: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   async run(messages: ChatMessage[], options: RunOptions = {}): Promise<OrchestratorResult> {
     // Copied, not mutated in place: the caller's message list is built per request and reused
     // by the streaming path, and a loop that appends to it would leak tool turns across calls.
     const conversation: ChatMessage[] = [...messages];
     const invocations: ToolInvocation[] = [];
     const resultCache = new Map<string, unknown>();
+    const podGuard: PodGuard = { question: lastQuestion(messages) };
 
     let usage: LlmUsage = {};
     let model = "";
@@ -270,6 +315,7 @@ export class ChatOrchestrator {
         resultCache,
         invocations.length,
         options.device,
+        podGuard,
         { token: options.token },
       );
       invocations.push(...results.invocations);
@@ -327,7 +373,8 @@ export class ChatOrchestrator {
     round: number,
     resultCache: Map<string, unknown>,
     offset: number,
-    requestDevice?: string,
+    requestDevice: string | undefined,
+    podGuard: PodGuard,
     context?: ToolContext,
   ): Promise<{ messages: ChatMessage[]; invocations: ToolInvocation[] }> {
     const messages: ChatMessage[] = [];
@@ -360,7 +407,11 @@ export class ChatOrchestrator {
         // Keyed on the *effective* arguments, so the dedupe cache cannot serve a reading from
         // one pod as the answer for another, and the trace records the pod actually queried.
         const key = callKey(name, args);
-        if (resultCache.has(key)) {
+        // eslint-disable-next-line no-await-in-loop
+        const refusal = await this.substitutionRefusal(args, handler.definition, podGuard, context);
+        if (refusal !== undefined) {
+          result = refusal;
+        } else if (resultCache.has(key)) {
           // The stuck-model pattern: re-asking a question it already asked. Serving the
           // stored answer costs nothing and leaves the round budget for real progress.
           deduped = true;
@@ -370,6 +421,10 @@ export class ChatOrchestrator {
           // eslint-disable-next-line no-await-in-loop
           result = await handler.run(args, context);
           resultCache.set(key, result);
+          if (podGuard.unmatched === undefined && typeof args.device === "string"
+            && isNoDeviceMatch(result)) {
+            podGuard.unmatched = args.device;
+          }
         }
       }
 
@@ -403,6 +458,42 @@ export class ChatOrchestrator {
       return result;
     }
     return Object.fromEntries(Object.entries(result).filter(([key]) => key !== USER_NOTES_FIELD));
+  }
+
+  /**
+   * The refusal for a device call that would answer about another pod in place of one the user
+   * named and no tool could find, or undefined when the call may run (see `PodGuard`).
+   *
+   * A pod the question itself names may still be read ("compare Harbor Pier with Old Dock"),
+   * checked by the argument and by its registry name, since the model may pass either.
+   */
+  private async substitutionRefusal(
+    args: Record<string, unknown>,
+    definition: ToolDefinition,
+    podGuard: PodGuard,
+    context?: ToolContext,
+  ): Promise<{ error: string } | undefined> {
+    const { unmatched, question } = podGuard;
+    if (unmatched === undefined || !("device" in definition.function.parameters.properties)) {
+      return undefined;
+    }
+    const device = typeof args.device === "string" ? args.device.trim() : "";
+    const asked = question.toLowerCase();
+    const named = (text?: string): boolean => (
+      text !== undefined && text.trim() !== "" && asked.includes(text.trim().toLowerCase())
+    );
+    if (device.toLowerCase() === unmatched.trim().toLowerCase() || named(device)) {
+      return undefined;
+    }
+    if (device !== "" && named(await this.deviceName(device, context))) {
+      return undefined;
+    }
+    log.warn(`Refused a call for "${device || "(default pod)"}" after "${unmatched}" matched no pod.`);
+    return {
+      error: `The user asked about "${unmatched}", which is not one of the pods on their `
+        + "account. Do not answer about another pod in its place: tell the user that pod is "
+        + "not on their account and ask which of their pods they mean.",
+    };
   }
 
   /**

@@ -1084,6 +1084,13 @@ the process — a device stored on any of them would be handed to whichever requ
 per-request dedupe cache keys on the *effective* arguments for the same reason: otherwise one pod's
 reading could be served as the answer for another.
 
+**A pod the user names is never swapped for one they have** (2026-11-26, Mirror G13).
+With a pod selected, a Harbor customer who asked for Demo Public Dock Buoy, a pod not on their account, got Harbor Pier Buoy's report: 2 of 3 script runs and the browser run on 2026-11-21, and 2 of 2 runs after a prompt rule against it.
+In one run the model took the selected pod's id (`dev:100000000000001`, all the line then carried) for the pod the user named; in the other the tool answered "No device matches", and the model ran the report on the user's own pod.
+The `SELECTED POD` line now gives the pod's registry name beside its id, resolved from the caller's cached device list (`ChatOrchestrator.deviceName`; the id alone if the lookup fails), and still tells the model to say a named pod is not on the account and ask.
+In code, once a `device` argument has matched no visible pod in an answer, the orchestrator refuses any later device call in that answer for a pod the question does not name, by argument or registry name, and tells the model to say so and ask; "compare A with B" still reads B when A is missing.
+After both changes the same question asked and made no report in 3 of 3 runs, and a request naming no pod still reported on the selected one.
+
 ### 10.7 Reports (`generate_report`, `POST /api/v1/reports`)
 
 Both run one pipeline, `report/produceReport.ts`: sensor data, report model, events, status, narrative, and for the route only the PDF.
@@ -1134,6 +1141,8 @@ A sentence that names readings ("two flat-line readings were excluded from the r
 The forced call costs one more model round and a device read.
 In a chat where an earlier reply carried a delivery line, a sentence that points back at that copy ("already", "still", "current", "existing", "earlier", "previous") is not a claim: that copy exists, and forcing the tool on a refusal such as "take the pH numbers out" made an unrequested copy, once with every note restored (Mirror A4, 2 of 2 runs, 2026-10-16). In a chat with no earlier report the same sentence is still a false delivery and is retried.
 A sentence that offers a copy ("if you'd like", "would you like", "I can", "I could", or a question) is not a claim either: on the 2026-10-30 Mirror run A4's refusal ended "if you'd like a copy without the explanatory notes ..., I can regenerate it with any of those left out", and forcing the tool on it made an unrequested full copy.
+Nor is any sentence with a modal verb (can, could, may, might, would, will, shall, should, "I'll", "let me know"), since a delivery is stated as done (2026-11-26, Mirror X5): "If you tell me which of the four groups covers what you want gone, I'll regenerate the report", "let me know and I'll regenerate the report" and then "Only four groups of notes can be left out of a report:" each forced an unrequested copy, one with every note restored, and patching phrase by phrase kept missing the next wording.
+Replaying the same five-turn chat after the change made a PDF for the two edit requests and none for the three questions, with no retry.
 The sentence that triggered a retry is logged, since the dropped answer is otherwise lost.
 The response carries `report_retried: true` when the retry ran.
 Taking edits away from the model entirely (omit checkboxes beside the dashboard's download button) remains the fully deterministic alternative.

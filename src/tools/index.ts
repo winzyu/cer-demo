@@ -51,6 +51,7 @@ export const buildToolRegistry = (
       // fall back to the deployment's `DEVICE_API_TOKEN` instead, which on an organization-scoped
       // API answered out of the wrong fleet rather than failing.
       run: (args, context) => sensor.run(args, context),
+      deviceName: (device, context) => sensor.deviceNameForTool(device, context?.token),
     });
 
     // Shares `sensor` for the same reason `get_pod_thresholds` does: one `/devices` TTL cache

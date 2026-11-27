@@ -34,12 +34,23 @@ export const formatContext = (chunks: Chunk[]): string => {
  * missing `device` from the request), so with several pods visible it asked "which pod?" instead
  * of calling the tool at all, even though the answer was already on the request. The name is
  * reduced to one line with no quotes, so a pod name cannot close the sentence it sits in.
+ *
+ * "Use this pod" alone made the model answer about the selected pod when the user named one
+ * not on their account: asked for Demo Public Dock Buoy, a Harbor customer got Harbor Pier
+ * Buoy's report with no word that the named pod was unavailable (Mirror G13, 2026-11-21).
+ * The pod's name goes in beside its id: given only `dev:100000000000001`, the model took the id
+ * for the pod the user named and titled Harbor Pier Buoy's report "Demo Public Dock Buoy".
  */
-export const formatSelectedDevice = (device: string): string => {
-  const name = device.replace(/["“”\s]+/g, " ").trim();
-  return `SELECTED POD: the user has selected the pod "${name}" in the interface. For a `
+export const formatSelectedDevice = (device: string, deviceName?: string): string => {
+  const clean = (text: string): string => text.replace(/["“”\s]+/g, " ").trim();
+  const id = clean(device);
+  const name = deviceName === undefined ? "" : clean(deviceName);
+  const pod = name !== "" && name !== id ? `"${name}" (device id ${id})` : `"${id}"`;
+  return `SELECTED POD: the user has selected the pod ${pod} in the interface. For a `
     + "question about readings or a report, use this pod unless the user names a different "
-    + "one; do not ask which pod they mean.";
+    + "one; do not ask which pod they mean. If the user names a pod that the device tools "
+    + "cannot find or that is not on their account, say so and ask which of their pods they "
+    + "mean; never answer about the selected pod in its place.";
 };
 
 /**
@@ -66,6 +77,8 @@ export interface BuildMessagesInput {
   history?: ChatMessage[];
   /** The pod chosen in the interface, if any (`device` on the chat request). */
   selectedDevice?: string;
+  /** The selected pod's registry name, when the device list could resolve it. */
+  selectedDeviceName?: string;
   /** Whether a device tool is offered; the pod line is noise to a model with no tools. */
   toolsEnabled?: boolean;
   /** The request's clock, for the current-time line; injectable for tests. */
@@ -99,6 +112,7 @@ export const buildMessages = ({
   chunks,
   history = [],
   selectedDevice,
+  selectedDeviceName,
   toolsEnabled = config.tools.sensorTool || config.tools.reportTool,
   now = new Date(),
 }: BuildMessagesInput): ChatMessage[] => {
@@ -128,7 +142,7 @@ export const buildMessages = ({
   }
   const pod = selectedDevice?.trim();
   if (pod && toolsEnabled) {
-    messages.push({ role: "system", content: formatSelectedDevice(pod) });
+    messages.push({ role: "system", content: formatSelectedDevice(pod, selectedDeviceName) });
   }
   messages.push({ role: "user", content: query });
 
