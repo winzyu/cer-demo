@@ -393,4 +393,38 @@ describe("servicing: conductivity collapse with a pH rail or jump (Michael, 2026
     const rows = [...before, ...later];
     expect(servicingRuns(rows, qcReadings(rows, KEYS, { water: "coastal" }))).toEqual([]);
   });
+
+  /** `services` copies of the Sep 24 service, each after `gap` readings of seawater. */
+  const podWithServices = (services: number, gap: number) => {
+    const sea = (n: number, from: number): Array<[number, number]> => Array.from(
+      { length: n },
+      (_, i) => [7.8 + 0.01 * ((from + i) % 5) + 0.0001 * ((from + i) % 97), 54_000 + 150 * ((from + i) % 7) + ((from + i) % 13)],
+    );
+    const shape = Array.from({ length: services }, (_, s) => [...sea(gap, s * gap), ...SERVICE]).flat();
+    return [...shape, ...sea(10, 3)].map(([phValue, conductivity], i) => decodeReading({
+      timestamp: at(i), water_data: { 99: phValue, phError: 0, 100: conductivity, ecError: 0 },
+    }));
+  };
+
+  it("finds each of several services weeks apart, judging each against its own previous day", () => {
+    const gap = 1_000;
+    const rows = podWithServices(3, gap);
+    const runs = servicingRuns(rows, qcReadings(rows, KEYS, { water: "coastal" }));
+    expect(runs).toEqual([1, 2, 3].map((n) => ({
+      startMs: at(n * gap + (n - 1) * SERVICE.length) * 1000,
+      endMs: at(n * gap + (n - 1) * SERVICE.length + SERVICE.length - 1) * 1000,
+      readings: SERVICE.length,
+    })));
+  });
+
+  // Rescanning the whole history per reading took 31 s at 16,000 readings and blocked Gilligan's
+  // single instance (POST_LAUNCH_BACKLOG.md §3 item 20); linear work takes about half a second.
+  it("stays linear in the history: 16,000 coastal readings with services in well under 5 s", () => {
+    const rows = podWithServices(10, 1_595);
+    expect(rows.length).toBeGreaterThan(16_000);
+    const started = Date.now();
+    const runs = servicingRuns(rows, qcReadings(rows, ALL, { water: "coastal" }));
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(runs).toHaveLength(10);
+  });
 });

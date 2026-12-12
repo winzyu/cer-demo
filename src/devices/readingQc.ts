@@ -117,6 +117,17 @@ export const DATA_ISSUE_RUN = 3;
 
 const timeOf = (row: DeviceReading): number => Date.parse(row.observedAt ?? "");
 
+/** Index of the first of `rows` (in time order) at or after `ms`; `rows.length` when none is. */
+const firstAtOrAfter = (rows: readonly DeviceReading[], ms: number): number => {
+  let [lo, hi] = [0, rows.length];
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (timeOf(rows[mid]) < ms) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
 /** Readings with a usable timestamp, oldest first. */
 export const inTimeOrder = (rows: readonly DeviceReading[]): DeviceReading[] => rows
   .filter((row) => Number.isFinite(timeOf(row)))
@@ -274,10 +285,18 @@ export const servicingWindows = (
   const phSignal = (row: DeviceReading): boolean => isPhRail(row)
     || phFlags.get(row)?.reason === "rate-of-change";
 
-  /** The window a collapse at `kept[i]` starts, if it is one. */
+  // First reading inside the 24-hour baseline before `kept[i]`. It only moves forward because
+  // `kept` is in time order, so the baseline costs one slice per reading, not a scan of the whole
+  // history: rescanning made a coastal pod's QC quadratic, 31 s at 16,000 readings, blocking
+  // Gilligan's single instance (POST_LAUNCH_BACKLOG.md §3 item 20).
+  let baselineStart = 0;
+  /** The window a collapse at `kept[i]` starts, if it is one. Called with rising `i`. */
   const windowFrom = (i: number): ReadingRun | undefined => {
     const at = timeOf(kept[i]);
-    const earlier = kept.slice(0, i).filter((row) => at - timeOf(row) <= SERVICING_BASELINE_MS);
+    while (baselineStart < i && at - timeOf(kept[baselineStart]) > SERVICING_BASELINE_MS) {
+      baselineStart += 1;
+    }
+    const earlier = kept.slice(baselineStart, i);
     const floor = SERVICING_CONDUCTIVITY_SHARE * median(earlier.map(valueOf));
     const previous = kept[i - 1];
     const collapse = valueOf(kept[i]) < floor && valueOf(previous) >= floor
@@ -286,15 +305,13 @@ export const servicingWindows = (
     let last = i;
     while (last + 1 < kept.length && valueOf(kept[last + 1]) < floor) last += 1;
     const endMs = timeOf(kept[last]);
-    const signal = rows.find((row) => timeOf(row) >= at - SERVICING_ONSET_MS
-      && timeOf(row) <= endMs && phSignal(row));
+    // Binary searches over `rows`, not scans, so each window costs its own length.
+    const afterEnd = firstAtOrAfter(rows, endMs + 1);
+    const onset = firstAtOrAfter(rows, at - SERVICING_ONSET_MS);
+    const signal = rows.slice(onset, afterEnd).find(phSignal);
     if (!signal) return undefined;
     const startMs = Math.min(at, timeOf(signal));
-    return {
-      startMs,
-      endMs,
-      readings: rows.filter((row) => timeOf(row) >= startMs && timeOf(row) <= endMs).length,
-    };
+    return { startMs, endMs, readings: afterEnd - firstAtOrAfter(rows, startMs) };
   };
 
   const windows: ReadingRun[] = [];
@@ -327,8 +344,15 @@ export const qcReadings = (
   }
   const windows = servicingWindows(ordered, signals, options);
   if (windows.length === 0) return flags;
-  const serviced = (row: DeviceReading): boolean => windows
-    .some((w) => timeOf(row) >= w.startMs && timeOf(row) <= w.endMs);
+  // One pass over rows and windows, both in time order, rather than every window per row.
+  const servicedRows = new Set<DeviceReading>();
+  let w = 0;
+  ordered.forEach((row) => {
+    const ms = timeOf(row);
+    while (w < windows.length && windows[w].endMs < ms) w += 1;
+    if (w < windows.length && ms >= windows[w].startMs) servicedRows.add(row);
+  });
+  const serviced = (row: DeviceReading): boolean => servicedRows.has(row);
   const rest = ordered.filter((row) => !serviced(row));
   return new Map(keys.map((key) => {
     const result = qcMetric(rest, key, options);
